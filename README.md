@@ -4,7 +4,7 @@ A hardened installer and lifecycle manager for the **CLIProxyAPI Manager** web U
 
 The Account Manager is a small web application that sits next to [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) and lets you review accounts, start OAuth flows, and manage provider credentials. This repository installs it on Debian/Ubuntu, keeps it bound to loopback, and exposes it to Home Assistant through a restricted SSH tunnel - never through a public port.
 
-> **Project status: v1.0.3 deployed and verified on TX3 (Debian 12 ARM64) and HAOS production.** See [Validation status](#validation-status) for evidence and remaining limitations. No GitHub tag or Release was created for v1.0.3. This repository does not include CLIProxyAPI itself.
+> **Project status: v1.0.3 deployed and verified on TX3 (Debian 12 ARM64) and HAOS production, with CLIProxyAPI core v8.1.36 compatibility verified on 2026-12-24.** See [Validation status](#validation-status) and the [TX3 v8.1.36 upgrade/rollback runbook](docs/TX3-CLIPROXYAPI-8.1.36-UPGRADE.md). This repository does not include CLIProxyAPI itself; the core remains separately deployed.
 
 ## Project origin and attribution
 

@@ -2,9 +2,16 @@
 
 All notable changes to this project are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.3] - 2026-11-17
+## [1.0.3] - 2026-12-24
 
-Deployed and verified on TX3 (Debian 12 ARM64) and HAOS production. No GitHub tag or Release was created for this version.
+Deployed and verified on TX3 (Debian 12 ARM64) and HAOS production. The application code and runtime bundle were unchanged for the CLIProxyAPI v8.1.36 core upgrade; this release records that compatibility verification and the TX3 build/deploy/rollback runbook.
+
+### Compatibility — CLIProxyAPI v8.1.36 on TX3
+
+- Verified the existing Pause/Resume v8 Management API route (`PATCH /v8/management/credentials/status`) remains available in v8.1.36; no Manager code change was required and the installed Manager was not restarted or replaced.
+- Verified live read-only Manager dependencies: 34 models, three registered auth entries (Antigravity, Codex, xAI), Management API authentication, loopback-only remote-management policy, and Manager `/api/health` HTTP 200.
+- Documented exact source build, checksum/architecture gates, isolated ARM64 staging, verified backup/rollback, and the operator-controlled HAOS update procedure in [docs/TX3-CLIPROXYAPI-8.1.36-UPGRADE.md](docs/TX3-CLIPROXYAPI-8.1.36-UPGRADE.md).
+- No credential rotation or HAOS runtime change was included; the credential-exposure incident remains DEFERRED.
 
 ### Fixed
 
@@ -76,5 +83,6 @@ Deployed and verified on TX3 (Debian 12 ARM64) and HAOS production. No GitHub ta
 - Remote forwarding was only partially restricted (fixed in 1.0.1).
 - `update.sh` did not fail on an unhealthy service (fixed in 1.0.1).
 
-[1.0.1]: https://github.com/quangtienhn/cliproxyapi-manager/compare/v1.0.0...HEAD
+[1.0.3]: https://github.com/quangtienhn/cliproxyapi-manager/compare/v1.0.0...v1.0.3
+[1.0.1]: https://github.com/quangtienhn/cliproxyapi-manager/compare/v1.0.0...v1.0.3
 [1.0.0]: https://github.com/quangtienhn/cliproxyapi-manager/releases/tag/v1.0.0
