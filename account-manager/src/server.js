@@ -161,6 +161,9 @@ export function createServer(customConfig = {}) {
       }
       res.writeHead(200, {
         'Content-Type': contentType,
+        // HTML/JS/CSS must never be served stale from browser cache:
+        // heuristic caching previously hid the OAuth paste-back UI.
+        'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'DENY'
       });

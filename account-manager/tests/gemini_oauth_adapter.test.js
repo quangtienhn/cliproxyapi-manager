@@ -101,11 +101,21 @@ test('submitOAuthCallback forwards paste-back URL to Core v8 callback endpoint o
 test('GUI exposes provider-specific authorize label and paste-back field', () => {
   const appJs = fs.readFileSync(path.join(import.meta.dirname, '..', 'public', 'app.js'), 'utf8');
   const html = fs.readFileSync(path.join(import.meta.dirname, '..', 'public', 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(import.meta.dirname, '..', 'public', 'style.css'), 'utf8');
+  const serverJs = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'server.js'), 'utf8');
   assert.match(appJs, /Authorize Google Gemini Account/);
   assert.match(appJs, /Authorize OpenAI Account/);
   assert.match(html, /id="oauth-callback-url"/);
   assert.match(html, /id="btn-submit-callback"/);
+  assert.match(html, /id="oauth-paste-box" class="oauth-paste-box"/);
   assert.match(appJs, /\/api\/oauth\/callback/);
+  // Stale-cache regression guards: assets are versioned and served no-store,
+  // and tall modal content scrolls instead of clipping below the fold.
+  assert.match(html, /\/app\.js\?v=2/);
+  assert.match(html, /\/style\.css\?v=2/);
+  assert.match(serverJs, /'Cache-Control': 'no-store'/);
+  assert.match(css, /\.modal-content \{[^}]*max-height: 92vh[^}]*overflow-y: auto/s);
+  assert.match(css, /\.oauth-paste-box \{/);
 });
 
 test('provider registry lists gemini as supported and resolves the antigravity alias', () => {

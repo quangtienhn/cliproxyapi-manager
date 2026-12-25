@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CLIProxyAPI Account Manager</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=2">
 </head>
 <body>
   <div id="app">
@@ -226,15 +226,15 @@
             <div id="flow-browser" class="flow-container hidden">
               <p id="browser-flow-intro">Click the button below to authorize:</p>
               <a id="browser-auth-url" href="#" target="_blank" class="btn btn-primary btn-block">Authorize Account &rarr;</a>
-              <div class="mt-3">
+              <div id="oauth-paste-box" class="oauth-paste-box">
                 <p style="margin-bottom:0.5rem">
-                  Remote browser? After sign-in the browser may show a connection-error page
-                  for <code>localhost</code> (the callback points at the server, not this PC).
+                  <strong>After sign-in, paste the callback URL here.</strong><br>
+                  Remote browser? The sign-in tab may show a connection-error page for
+                  <code>localhost</code> (the callback points at the server, not this PC).
                   Copy the <strong>full address-bar URL</strong> and paste it here:
                 </p>
                 <input id="oauth-callback-url" type="text" autocomplete="off" spellcheck="false"
-                       placeholder="http://localhost:…/oauth-callback?state=…&code=…"
-                       style="width:100%;box-sizing:border-box;padding:0.5rem;">
+                       placeholder="http://localhost:…/oauth-callback?state=…&code=…">
                 <button id="btn-submit-callback" class="btn btn-secondary btn-block mt-3">Complete sign-in with copied URL</button>
               </div>
               <div class="polling-indicator mt-3">
@@ -250,6 +250,6 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=2"></script>
 </body>
 </html>

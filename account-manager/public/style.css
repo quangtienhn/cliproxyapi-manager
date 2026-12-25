@@ -332,6 +332,24 @@ body {
 .modal-content {
   width: 90%;
   max-width: 500px;
+  /* Tall OAuth flow content (authorize + paste-back + polling) must scroll
+     inside the modal instead of clipping below the viewport. */
+  max-height: 92vh;
+  overflow-y: auto;
+}
+
+/* OAuth paste-back box: visually distinct so remote-browser users notice it. */
+.oauth-paste-box {
+  border: 1px solid #8a8f98;
+  border-radius: var(--radius);
+  padding: 0.75rem;
+  margin-top: 1rem;
+}
+
+.oauth-paste-box input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.5rem;
 }
 
 .modal-header {

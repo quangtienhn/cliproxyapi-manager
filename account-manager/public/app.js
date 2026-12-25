@@ -404,6 +404,9 @@ el('btn-start-oauth').addEventListener('click', async () => {
       el('browser-auth-url').textContent = isGemini
         ? 'Authorize Google Gemini Account →'
         : 'Authorize OpenAI Account →';
+      // Make sure the paste-back box is actually in view inside the modal.
+      const pasteBox = el('oauth-paste-box');
+      if (pasteBox) pasteBox.scrollIntoView({ block: 'nearest' });
     }
 
     // Start polling
