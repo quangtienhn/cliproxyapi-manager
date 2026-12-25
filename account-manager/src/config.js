@@ -44,6 +44,9 @@ export function loadConfig(envFile = '.env') {
     cliProxyApiBin: env.CLIPROXYAPI_BIN || '/usr/local/bin/cliproxyapi',
     cliProxyApiService: env.CLIPROXYAPI_SERVICE || 'cliproxyapi',
     dataDir: env.DATA_DIR || '/var/lib/cliproxyapi-account-manager',
+    // Shared with the Gemini Image Adapter (same TX3 host/user). The adapter
+    // fails closed when this file is missing/invalid/unreadable.
+    imageAdapterStateFile: env.IMAGE_ADAPTER_STATE_FILE || '/var/lib/cliproxyapi-account-manager/image_adapter_enabled',
     rateLimitLoginMax: parseInt(env.RATE_LIMIT_LOGIN_MAX || '5', 10),
     rateLimitLoginWindowSec: parseInt(env.RATE_LIMIT_LOGIN_WINDOW_SEC || '60', 10),
     auditLogPath: env.AUDIT_LOG_PATH || path.join(process.cwd(), 'audit.log')

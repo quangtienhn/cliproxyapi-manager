@@ -134,10 +134,62 @@ el('btn-logout').addEventListener('click', async () => {
   }
 });
 
+// Gemini Image Adapter effective state (reflects the shared state file,
+// not a UI-only toggle). Missing/invalid state is fail-closed (blocked).
+let imageAdapterEnabled = null;
+
+async function loadImageAdapterStatus() {
+  const stateEl = el('image-adapter-state');
+  const btn = el('btn-toggle-image-adapter');
+  try {
+    const res = await api('/api/gemini/image-adapter/status');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Unable to read Image Adapter state');
+    imageAdapterEnabled = data.enabled === true;
+    const label = data.state === 'enabled' ? 'Enabled'
+      : data.state === 'disabled' ? 'Disabled'
+      : `Blocked (${data.state || 'unknown'})`;
+    if (stateEl) stateEl.textContent = label;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = imageAdapterEnabled
+        ? 'Disable Gemini Image Adapter'
+        : 'Enable Gemini Image Adapter';
+    }
+  } catch (err) {
+    imageAdapterEnabled = null;
+    if (stateEl) stateEl.textContent = 'Unavailable';
+    if (btn) btn.disabled = true;
+    showAlert(`Gemini Image Adapter state unavailable: ${err.message}`);
+  }
+}
+
+async function toggleImageAdapter() {
+  const target = imageAdapterEnabled ? 'disable' : 'enable';
+  const btn = el('btn-toggle-image-adapter');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/gemini/image-adapter/${target}`, { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || 'State change failed');
+    // Re-read the effective state; never trust the POST response alone.
+    await loadImageAdapterStatus();
+    showAlert(`Gemini Image Adapter ${imageAdapterEnabled ? 'enabled' : 'disabled'}.`, 'success');
+  } catch (err) {
+    showAlert(`Gemini Image Adapter state change failed: ${err.message}`);
+    await loadImageAdapterStatus();
+  }
+}
+
+if (el('btn-toggle-image-adapter')) {
+  el('btn-toggle-image-adapter').addEventListener('click', toggleImageAdapter);
+}
+
 // 4. Load Dashboard Data
 async function loadDashboard() {
   loadAccounts();
   loadModels();
+  loadImageAdapterStatus();
 }
 
 // A paused account is shown as Paused even if its credential is healthy.

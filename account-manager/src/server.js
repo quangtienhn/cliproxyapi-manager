@@ -34,6 +34,47 @@ export function createServer(customConfig = {}) {
   // Dedicated persistent admin config storage in dataDir
   const adminStateFile = path.join(config.dataDir, 'admin.json');
 
+  // Gemini Image Adapter enable/disable state, shared with the adapter process
+  // on the same host (same service user). Fail-closed semantics mirror the
+  // adapter: only an explicit "1" enables; missing/invalid/unreadable blocks.
+  const imageAdapterStateFile = config.imageAdapterStateFile
+    || '/var/lib/cliproxyapi-account-manager/image_adapter_enabled';
+
+  function readImageAdapterState() {
+    let raw;
+    try {
+      raw = fs.readFileSync(imageAdapterStateFile, 'utf8');
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return { state: 'missing', enabled: false, blocked: true };
+      }
+      return { state: 'invalid', enabled: false, blocked: true };
+    }
+    const val = String(raw).trim().toLowerCase();
+    if (val === '1' || val === 'true' || val === 'enabled') {
+      return { state: 'enabled', enabled: true, blocked: false };
+    }
+    if (val === '0' || val === 'false' || val === 'disabled') {
+      return { state: 'disabled', enabled: false, blocked: true };
+    }
+    return { state: 'invalid', enabled: false, blocked: true };
+  }
+
+  function writeImageAdapterState(enabled) {
+    fs.mkdirSync(path.dirname(imageAdapterStateFile), { recursive: true });
+    const tmpFile = `${imageAdapterStateFile}.tmp.${process.pid}`;
+    fs.writeFileSync(tmpFile, enabled ? '1\n' : '0\n', { mode: 0o644 });
+    fs.renameSync(tmpFile, imageAdapterStateFile);
+    try { fs.chmodSync(imageAdapterStateFile, 0o644); } catch { /* best effort */ }
+    // Read back so the caller never reports success for a write that did
+    // not take effect.
+    const after = readImageAdapterState();
+    if (after.enabled !== enabled) {
+      throw new Error('Image Adapter state verification failed after write.');
+    }
+    return after;
+  }
+
   let adminConfig = {
     username: config.adminUsername,
     passwordHash: config.adminPasswordHash
@@ -275,6 +316,38 @@ export function createServer(customConfig = {}) {
       return sendJson(res, 200, { success: true }, { 'Set-Cookie': cookie });
     }
 
+    // 6b. Loopback-only Gemini account status for the local Image Adapter.
+    // The adapter process runs on this host as the same service user and has
+    // no Manager session; this endpoint therefore accepts only loopback
+    // callers (the Manager binds loopback) and returns status metadata only
+    // (never token contents). Non-loopback callers fall through to the
+    // normal session check below.
+    const geminiAccountMatch = pathname.match(/^\/api\/gemini\/accounts\/([^/]+)$/);
+    const isLoopbackCaller = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(clientIp);
+    if (method === 'GET' && geminiAccountMatch && isLoopbackCaller) {
+      let filename = null;
+      try { filename = decodeURIComponent(geminiAccountMatch[1]); } catch { filename = null; }
+      try {
+        const account = filename ? authStore.getAccount(filename) : null;
+        if (!account || (account.provider !== 'gemini' && account.provider !== 'antigravity')) {
+          return sendJson(res, 404, { error: 'Gemini account not found.' });
+        }
+        return sendJson(res, 200, {
+          filename: account.filename,
+          emailMasked: account.emailMasked,
+          provider: account.provider,
+          status: account.status,
+          state: account.state,
+          disabled: account.disabled,
+          hasRefreshToken: account.hasRefreshToken,
+          isExpired: account.status === 'expired'
+        });
+      } catch (err) {
+        const status = errorHttpStatus(err, 400);
+        return sendJson(res, status, { error: 'Invalid account identifier.' });
+      }
+    }
+
     // --- PROTECTED ROUTES BELOW ---
     const session = getAuthenticatedSession(req);
     if (!session) {
@@ -306,6 +379,74 @@ export function createServer(customConfig = {}) {
         paused: accounts.filter(a => a.state === 'paused').length,
         accounts
       });
+    }
+
+    // 8b. List Gemini accounts (metadata only, for the GUI).
+    if (method === 'GET' && pathname === '/api/gemini/accounts') {
+      const geminiAccounts = authStore.listAccounts()
+        .filter(a => a.provider === 'gemini' || a.provider === 'antigravity')
+        .map(a => ({
+          filename: a.filename,
+          emailMasked: a.emailMasked,
+          provider: a.provider,
+          status: a.status,
+          state: a.state,
+          disabled: a.disabled,
+          hasRefreshToken: a.hasRefreshToken,
+          isExpired: a.status === 'expired',
+          planType: a.planType,
+          lastRefresh: a.lastRefresh,
+          createdAt: a.createdAt
+        }));
+      return sendJson(res, 200, { geminiAccounts });
+    }
+
+    // 8c. Gemini Image Adapter effective state (shared state file).
+    // Missing/invalid state is reported fail-closed (enabled=false), matching
+    // the adapter: only an explicit "1" enables image generation.
+    if (method === 'GET' && pathname === '/api/gemini/image-adapter/status') {
+      const effective = readImageAdapterState();
+      return sendJson(res, 200, {
+        enabled: effective.enabled,
+        state: effective.state, // enabled | disabled | missing | invalid
+        blocked: effective.blocked
+      });
+    }
+
+    // 8d. Enable the Gemini Image Adapter (explicit initialization/recovery).
+    if (method === 'POST' && pathname === '/api/gemini/image-adapter/enable') {
+      try {
+        const after = writeImageAdapterState(true);
+        auditLogger.log('GEMINI_IMAGE_ADAPTER_ENABLE', { state: after.state }, clientIp, session.username);
+        return sendJson(res, 200, {
+          success: true,
+          enabled: after.enabled,
+          state: after.state,
+          blocked: after.blocked,
+          message: 'Gemini Image Adapter enabled.'
+        });
+      } catch (err) {
+        console.error('[ERROR] Image Adapter enable failed:', err && err.message);
+        return sendJson(res, 500, { error: 'Unable to enable Gemini Image Adapter.' });
+      }
+    }
+
+    // 8e. Disable the Gemini Image Adapter.
+    if (method === 'POST' && pathname === '/api/gemini/image-adapter/disable') {
+      try {
+        const after = writeImageAdapterState(false);
+        auditLogger.log('GEMINI_IMAGE_ADAPTER_DISABLE', { state: after.state }, clientIp, session.username);
+        return sendJson(res, 200, {
+          success: true,
+          enabled: after.enabled,
+          state: after.state,
+          blocked: after.blocked,
+          message: 'Gemini Image Adapter disabled. Requests will be refused.'
+        });
+      } catch (err) {
+        console.error('[ERROR] Image Adapter disable failed:', err && err.message);
+        return sendJson(res, 500, { error: 'Unable to disable Gemini Image Adapter.' });
+      }
     }
 
     // 9. Delete Account
