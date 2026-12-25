@@ -14,6 +14,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  manager-oauth:
+    name: Account Manager tests and Gemini browser flow
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: account-manager
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Run all Manager tests
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+      - name: Exercise the UI against the file-backed mock Core
+        run: |
+          npm --prefix tests install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+          OAUTH_TEST_BROWSER="$(command -v google-chrome)" node --test tests/gemini_oauth.browser.js
+
   tests:
     name: Shell, Node, and repository tests
     runs-on: ubuntu-latest
