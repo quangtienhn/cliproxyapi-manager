@@ -49,3 +49,10 @@ needed — the Manager now talks to it.
 - Real Google sign-in: **requires the operator's browser consent** in the
   GUI flow above. Until that is completed, no new account is authenticated
   and this document does not claim otherwise.
+- Deployed: Manager commit `3cab86d` on TX3 (2026-12-25). Post-deploy checks
+  on TX3 confirmed the registry reports Gemini as `browser_redirect`/
+  supported, the deployed adapter successfully initiated a session against
+  the live Core (Google URL + state), polling returned `wait`, and cancel
+  succeeded — with no credential written and no secret in output.
+  Authenticated GUI click-through and real Google consent remain operator
+  actions (see flow above).
