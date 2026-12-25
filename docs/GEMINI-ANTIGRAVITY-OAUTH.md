@@ -74,3 +74,9 @@ paste-back works for the Codex browser flow (`localhost:1455/auth/callback`).
   succeeded — with no credential written and no secret in output.
   Authenticated GUI click-through and real Google consent remain operator
   actions (see flow above).
+- Paste-back deployed (Manager commit `24fd700`, TX3 2026-12-25): during a
+  pending session ss showed Core (`cliproxyapi`) listening on `*:51121`
+  (gone afterwards); a wrong-state submission was rejected (404), a
+  correct-state dummy-code submission was accepted by Core (200) and the
+  session then resolved to `error` at token exchange with no credential
+  written. Real consent still requires the operator's browser sign-in.
