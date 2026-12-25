@@ -1,6 +1,6 @@
 import { CodexAdapter } from './codex.js';
 import { XAIAdapter } from './xai.js';
-import { GeminiDeferredAdapter } from './gemini_deferred.js';
+import { GeminiAdapter } from './gemini.js';
 
 export function createProviderRegistry(config) {
   const providers = new Map();
@@ -17,7 +17,11 @@ export function createProviderRegistry(config) {
     authDir: config.authDir
   });
 
-  const gemini = new GeminiDeferredAdapter();
+  const gemini = new GeminiAdapter({
+    cliProxyApiUrl: config.cliProxyApiUrl,
+    managementKey: config.cliProxyApiManagementKey,
+    authDir: config.authDir
+  });
 
   providers.set('codex', codex);
   providers.set('xai', xai);
@@ -25,7 +29,11 @@ export function createProviderRegistry(config) {
 
   return {
     get(type) {
-      return providers.get(type.toLowerCase()) || null;
+      const key = String(type).toLowerCase();
+      // Core calls this provider `antigravity`; accept it as an alias without
+      // duplicating the provider in list() output.
+      if (key === 'antigravity') return providers.get('gemini') || null;
+      return providers.get(key) || null;
     },
     list() {
       return Array.from(providers.values()).map(p => ({

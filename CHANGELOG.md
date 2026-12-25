@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Google Gemini (Antigravity) account connection.** The Gemini provider is no longer deferred: the GUI option is selectable and the Start Authentication Flow action runs the real Core v8 browser flow (`POST /v8/management/oauth/auth-url?provider=antigravity`, status polling, session cancel). Core owns the Google authorization URL, PKCE/state handling, callback exchange and credential persistence; the Manager only starts/polls/cancels the session and never sees tokens. See `docs/GEMINI-ANTIGRAVITY-OAUTH.md`.
+
 ## [1.0.3] - 2026-12-24
 
 Deployed and verified on TX3 (Debian 12 ARM64) and HAOS production. The application code and runtime bundle were unchanged for the CLIProxyAPI v8.1.36 core upgrade; this release records that compatibility verification and the TX3 build/deploy/rollback runbook.

@@ -394,7 +394,7 @@ el('btn-start-oauth').addEventListener('click', async () => {
       el('device-user-code').textContent = data.userCode || '----';
       el('device-auth-url').href = data.verificationUri || 'https://auth.x.ai/activate';
     } else {
-      // Browser Flow (Codex)
+      // Browser Flow (Codex, Gemini/Antigravity)
       el('flow-browser').classList.remove('hidden');
       el('browser-auth-url').href = data.authUrl;
     }
