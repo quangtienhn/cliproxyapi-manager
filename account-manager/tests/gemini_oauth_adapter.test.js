@@ -2,11 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { GeminiAdapter } from '../src/providers/gemini.js';
 import { createProviderRegistry } from '../src/providers/index.js';
-import { createServer } from '../src/server.js';
-import { createMockCLIProxyAPI } from './mock_cliproxyapi.js';
+import { callbackUrl, oauthFixture } from './oauth_fixture.js';
 
 const originalFetch = globalThis.fetch;
 
@@ -85,17 +83,18 @@ test('checkOAuthStatus maps wait/ok and cancel deletes the Core session', async 
 test('submitOAuthCallback forwards paste-back URL to Core v8 callback endpoint only', async () => {
   const calls = stubFetch(async () => jsonResponse(200, { status: 'ok' }));
   const adapter = new GeminiAdapter({ cliProxyApiUrl: 'http://core.local', managementKey: 'test-key' });
-  const redirectUrl = 'http://localhost:51121/oauth-callback?state=abc&code=xyz';
+  const callback = callbackUrl('stub-state');
+  const redirectUrl = String(callback);
   const result = await adapter.submitOAuthCallback(redirectUrl);
   assert.equal(result.success, true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, 'http://core.local/v8/management/oauth/callback');
   const body = JSON.parse(calls[0].options.body);
   assert.equal(body.provider, 'antigravity');
-  assert.equal(body.redirect_url, redirectUrl);
+  assert.ok(body.redirect_url === redirectUrl, 'callback must be forwarded unchanged');
   // Result must not echo the URL/code/state back.
-  assert.equal(JSON.stringify(result).includes('xyz'), false);
-  assert.equal(JSON.stringify(result).includes('abc'), false);
+  assert.equal(JSON.stringify(result).includes(callback.searchParams.get('code')), false);
+  assert.equal(JSON.stringify(result).includes('stub-state'), false);
 });
 
 test('GUI exposes provider-specific authorize label and paste-back field', () => {
@@ -135,108 +134,168 @@ test('provider registry lists gemini as supported and resolves the antigravity a
   assert.equal(registry.list().find(p => p.type === 'xai')?.supported, true);
 });
 
-test('HTTP flow: Manager init/poll/cancel for gemini against mock Core', async () => {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'am-gemini-oauth-test-'));
-  const authDir = path.join(tempDir, 'auths');
-  fs.mkdirSync(authDir, { recursive: true });
-  const mockApi = createMockCLIProxyAPI(8419);
-  await mockApi.listen();
-  const { server } = createServer({
-    port: 8363,
-    host: '127.0.0.1',
-    cliProxyApiUrl: mockApi.url,
-    dataDir: path.join(tempDir, 'data'),
-    authDir,
-    auditLogPath: path.join(tempDir, 'audit.log'),
-    adminUsername: 'admin',
-    adminPasswordHash: ''
-  });
-  await new Promise(resolve => server.listen(8363, '127.0.0.1', resolve));
-  const baseUrl = 'http://127.0.0.1:8363';
-  try {
-    await fetch(`${baseUrl}/api/setup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', password: 'MasterPassword123!' })
-    });
-    const resLogin = await fetch(`${baseUrl}/api/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'admin', password: 'MasterPassword123!' })
-    });
-    const loginData = await resLogin.json();
-    const cookie = resLogin.headers.get('set-cookie').split(';')[0];
-    const headers = { Cookie: cookie, 'x-csrf-token': loginData.csrfToken, 'Content-Type': 'application/json' };
+test('Gemini HTTP: only persistence completes OAuth; repeated polls have no side effects', async t => {
+  const f = await oauthFixture(t);
+  const { state, authUrl, flow, success } = await f.init();
+  assert.ok(success && state);
+  assert.equal(flow, 'browser_redirect');
+  assert.equal(new URL(authUrl).origin, 'https://accounts.google.com');
+  assert.ok(new URL(authUrl).searchParams.get('state') === state);
+  for (let i = 0; i < 3; i++) assert.equal((await f.poll(state)).status, 'wait');
+  assert.equal(f.core.oauth.finishExchange(state), false);
+  await f.assertNoNewAccount();
 
-    const resInit = await fetch(`${baseUrl}/api/oauth/init`, {
-      method: 'POST', headers, body: JSON.stringify({ provider: 'gemini' })
-    });
-    assert.equal(resInit.status, 200);
-    const initData = await resInit.json();
-    assert.equal(initData.success, true);
-    assert.equal(initData.flow, 'browser_redirect');
-    assert.ok(initData.state);
-    assert.ok(initData.authUrl);
+  const callback = callbackUrl(state);
+  const accepted = await f.submit(callback);
+  assert.equal(accepted.success, true);
+  assert.match(accepted.message, /waiting/i);
+  for (let i = 0; i < 3; i++) assert.equal((await f.poll(state)).status, 'wait');
+  assert.equal(f.core.oauth.persist(state), false);
+  await f.assertNoNewAccount();
+  assert.ok(f.core.oauth.finishExchange(state));
+  assert.equal((await f.poll(state)).status, 'wait');
+  await f.assertNoNewAccount();
 
-    const resWait = await fetch(`${baseUrl}/api/oauth/status?provider=gemini&state=${encodeURIComponent(initData.state)}`, { headers });
-    assert.equal((await resWait.json()).status, 'wait');
+  assert.ok(f.core.oauth.persist(state));
+  const raw = await fetch(`${f.core.url}/v8/management/oauth/status?state=${encodeURIComponent(state)}`);
+  assert.deepEqual(Object.keys(await raw.json()), ['status']);
+  assert.equal((await f.poll(state)).status, 'ok');
+  await f.assertGeminiDiscovered();
+  await f.submit(callback, 409);
+  assert.equal(f.core.oauth.persist(state), false);
+  const output = JSON.stringify(accepted) + fs.readFileSync(f.auditLogPath, 'utf8');
+  assert.ok(!output.includes(callback.searchParams.get('code')) && !output.includes(callback.pathname));
+});
 
-    // Remote-browser paste-back: valid localhost:51121 URL for this state.
-    const goodCallback = `http://localhost:51121/oauth-callback?state=${encodeURIComponent(initData.state)}&code=dummy-code`;
-    const resCb = await fetch(`${baseUrl}/api/oauth/callback`, {
-      method: 'POST', headers, body: JSON.stringify({ provider: 'gemini', redirect_url: goodCallback })
-    });
-    assert.equal(resCb.status, 200);
-    assert.equal((await resCb.json()).success, true);
+test('Gemini HTTP: an invalid grant is accepted for processing, then exchange fails', async t => {
+  const f = await oauthFixture(t);
+  const { state } = await f.init();
+  assert.ok((await f.submit(callbackUrl(state))).success);
+  assert.equal((await f.poll(state)).status, 'wait');
+  assert.equal(f.core.oauth.finishExchange(state, { failExchange: true }), false);
+  const failed = await f.poll(state);
+  assert.equal(failed.status, 'error');
+  assert.match(failed.error, /exchange/);
+  assert.equal(f.core.oauth.persist(state), false);
+  await f.assertNoNewAccount();
+});
 
-    const resOk = await fetch(`${baseUrl}/api/oauth/status?provider=gemini&state=${encodeURIComponent(initData.state)}`, { headers });
-    const okData = await resOk.json();
-    assert.equal(okData.status, 'ok');
-    assert.equal(okData.saved, true);
+test('Gemini HTTP: persistence collision fails closed and preserves the paused account', async t => {
+  const f = await oauthFixture(t, { collision: true });
+  const { state } = await f.init();
+  assert.ok((await f.submit(callbackUrl(state))).success);
+  assert.ok(f.core.oauth.finishExchange(state));
+  assert.equal((await f.poll(state)).status, 'wait');
+  assert.equal(f.core.oauth.persist(state), false);
+  const failed = await f.poll(state);
+  assert.equal(failed.status, 'error');
+  assert.match(failed.error, /save/);
+  await f.assertNoNewAccount();
+});
 
-    // Cancel path on a fresh session.
-    const resInit2 = await fetch(`${baseUrl}/api/oauth/init`, {
-      method: 'POST', headers, body: JSON.stringify({ provider: 'gemini' })
-    });
-    const init2 = await resInit2.json();
-    const resCancel = await fetch(`${baseUrl}/api/oauth/session?provider=gemini&state=${encodeURIComponent(init2.state)}`, {
-      method: 'DELETE', headers
-    });
-    assert.equal(resCancel.status, 200);
+test('Gemini HTTP: bare session completion with only a paused row fails the discovery check', async t => {
+  const f = await oauthFixture(t);
+  const { state } = await f.init();
+  await f.submit(callbackUrl(state));
+  // Inject a bare Complete() response outside the normal mock worker.
+  stubFetch((url, options) => url.startsWith(`${f.core.url}/v8/management/oauth/status?`)
+    ? jsonResponse(200, { status: 'ok' }) : originalFetch(url, options));
+  assert.equal((await f.poll(state)).status, 'ok');
+  await assert.rejects(f.assertGeminiDiscovered(), /without a new Gemini auth file/);
+  await f.assertNoNewAccount();
+});
 
-    // Negative paste-back cases on a fresh session (all rejected, Core maps
-    // unknown state without completing anything).
-    const resInit3 = await fetch(`${baseUrl}/api/oauth/init`, {
-      method: 'POST', headers, body: JSON.stringify({ provider: 'gemini' })
-    });
-    const init3 = await resInit3.json();
-    const enc = encodeURIComponent(init3.state);
-    const badCases = [
-      `http://evil.example:51121/oauth-callback?state=${enc}&code=x`, // wrong host
-      `http://localhost:9999/oauth-callback?state=${enc}&code=x`, // wrong port
-      `http://localhost:51121/wrong-path?state=${enc}&code=x`, // wrong path
-      `http://localhost:51121/oauth-callback?code=x`, // missing state
-      `http://localhost:51121/oauth-callback?state=${enc}` // missing code/error
-    ];
-    for (const bad of badCases) {
-      const resBad = await fetch(`${baseUrl}/api/oauth/callback`, {
-        method: 'POST', headers, body: JSON.stringify({ provider: 'gemini', redirect_url: bad })
-      });
-      assert.equal(resBad.status, 400, bad);
-    }
-    const resUnknown = await fetch(`${baseUrl}/api/oauth/callback`, {
-      method: 'POST', headers,
-      body: JSON.stringify({ provider: 'gemini', redirect_url: 'http://localhost:51121/oauth-callback?state=no-such-state&code=x' })
-    });
-    assert.equal(resUnknown.status, 404);
-    const resBadProvider = await fetch(`${baseUrl}/api/oauth/callback`, {
-      method: 'POST', headers,
-      body: JSON.stringify({ provider: 'xai', redirect_url: `http://localhost:51121/oauth-callback?state=${enc}&code=x` })
-    });
-    assert.equal(resBadProvider.status, 400);
-  } finally {
-    await new Promise(resolve => server.close(resolve));
-    await mockApi.close();
-    fs.rmSync(tempDir, { recursive: true, force: true });
+test('Gemini HTTP: a persisted file missing from the Manager list fails the same check', async t => {
+  const f = await oauthFixture(t);
+  const before = f.authStore.listAccounts();
+  const { state } = await f.init();
+  await f.submit(callbackUrl(state));
+  assert.ok(f.core.oauth.finishExchange(state) && f.core.oauth.persist(state));
+  assert.equal((await f.poll(state)).status, 'ok');
+  // Simulate stale API data while leaving the direct store check intact.
+  stubFetch((url, options) => url === `${f.baseUrl}/api/accounts`
+    ? jsonResponse(200, { accounts: before }) : originalFetch(url, options));
+  await assert.rejects(f.assertGeminiDiscovered(), /missing from Manager account list/);
+});
+
+test('Gemini HTTP: timeout and cancel prevent late exchange or save, isolated by state', async t => {
+  const f = await oauthFixture(t);
+  const cancelled = await f.init();
+  const expired = await f.init();
+  await f.submit(callbackUrl(cancelled.state));
+  await f.submit(callbackUrl(expired.state));
+  assert.ok(f.core.oauth.finishExchange(cancelled.state));
+  assert.ok((await f.cancel(cancelled.state)).success);
+  assert.equal((await f.poll(cancelled.state)).status, 'error');
+  await f.submit(callbackUrl(cancelled.state), 404);
+  assert.equal((await f.poll(expired.state)).status, 'wait');
+  f.core.oauth.timeout(expired.state);
+  const failed = await f.poll(expired.state);
+  assert.equal(failed.status, 'error');
+  assert.match(failed.error, /timed out/);
+  for (const { state } of [cancelled, expired]) {
+    assert.equal(f.core.oauth.finishExchange(state), false);
+    assert.equal(f.core.oauth.persist(state), false);
   }
+  await f.assertNoNewAccount();
+});
+
+test('Gemini HTTP: invalid redirect, state, provider, code and error leave the session waiting', async t => {
+  const f = await oauthFixture(t);
+  const { state } = await f.init();
+  for (const mutate of [
+    u => { u.hostname = 'invalid.example'; },
+    u => { u.port = '9999'; },
+    u => { u.pathname = '/wrong'; },
+    u => u.searchParams.delete('state'),
+    u => u.searchParams.set('state', '../bad'),
+    u => u.searchParams.append('state', state),
+    u => u.searchParams.delete('code'),
+    u => u.searchParams.set('code', '  '),
+    u => u.searchParams.append('code', 'duplicate'),
+    u => { u.searchParams.delete('code'); u.searchParams.set('error', ' '); },
+    u => { u.searchParams.set('error', 'a'); u.searchParams.append('error', 'b'); }
+  ]) {
+    const url = callbackUrl(state);
+    mutate(url);
+    await f.submit(url, 400);
+  }
+  await f.submit(callbackUrl('unknown-state'), 404);
+  await f.submit(callbackUrl(state), 400, 'xai');
+  // The Codex URL passes Manager validation; Core must check the provider binding.
+  await f.submit(callbackUrl(state, 'codex'), 400, 'codex');
+  assert.equal(f.core.oauth.finishExchange(state), false);
+  assert.equal((await f.poll(state)).status, 'wait');
+  await f.assertNoNewAccount();
+});
+
+test('Gemini HTTP: provider denial is consumed as an error even with a code present', async t => {
+  const f = await oauthFixture(t);
+  for (const field of ['error', 'error_description']) {
+    const { state } = await f.init();
+    const url = callbackUrl(state);
+    if (field === 'error') url.searchParams.delete('code');
+    url.searchParams.set(field, 'access_denied');
+    assert.ok((await f.submit(url)).success);
+    assert.equal((await f.poll(state)).status, 'wait');
+    assert.equal(f.core.oauth.finishExchange(state), false);
+    assert.equal((await f.poll(state)).status, 'error');
+    assert.equal(f.core.oauth.persist(state), false);
+  }
+  await f.assertNoNewAccount();
+});
+
+test('Codex browser callback and persistence are independent of Gemini', async t => {
+  const f = await oauthFixture(t);
+  const gemini = await f.init();
+  const { state, authUrl } = await f.init('codex');
+  assert.equal(new URL(authUrl).origin, 'https://auth.openai.com');
+  await f.submit(callbackUrl(state, 'codex'), 200, 'codex');
+  assert.equal((await f.poll(state, 'codex')).status, 'wait');
+  assert.ok(f.core.oauth.finishExchange(state) && f.core.oauth.persist(state));
+  const result = await f.poll(state, 'codex');
+  assert.equal(result.status, 'ok');
+  assert.ok(result.saved && result.adopted);
+  assert.ok((await f.api('accounts')).accounts.some(a => a.provider === 'codex'));
+  assert.equal((await f.poll(gemini.state)).status, 'wait');
 });

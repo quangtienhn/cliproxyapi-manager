@@ -21,7 +21,7 @@ test('Integration & Security: Complete Account Manager Suite', async () => {
   }));
 
   // 1. Start mock CLIProxyAPI
-  const mockApi = createMockCLIProxyAPI(8399);
+  const mockApi = createMockCLIProxyAPI(8399, null, authDir);
   await mockApi.listen();
 
   // 2. Start Account Manager test instance
@@ -125,6 +125,9 @@ test('Integration & Security: Complete Account Manager Suite', async () => {
     })).json();
     assert.equal(pollStatus.status, 'wait');
 
+    // Simulate device approval and the Core worker saving the new account.
+    assert.ok(mockApi.oauth.finishExchange(xaiData.state));
+    assert.ok(mockApi.oauth.persist(xaiData.state));
     pollStatus = await (await fetch(`${baseUrl}/api/oauth/status?provider=xai&state=${xaiData.state}`, {
       headers: { Cookie: sessionCookie }
     })).json();
@@ -166,7 +169,9 @@ test('Integration & Security: Complete Account Manager Suite', async () => {
       headers: { Cookie: sessionCookie }
     });
     const afterDelData = await resAfterDel.json();
-    assert.equal(afterDelData.total, 0);
+    assert.equal(afterDelData.total, 1);
+    assert.equal(afterDelData.accounts[0].provider, 'xai');
+    assert.ok(mockApi.accountIds.includes(afterDelData.accounts[0].filename));
 
     // Verify audit log exists and no tokens leaked
     const auditContent = fs.readFileSync(path.join(tempDir, 'audit.log'), 'utf8');

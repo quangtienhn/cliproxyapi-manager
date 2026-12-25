@@ -1,10 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 
-// authDir is optional. When provided, a status change is persisted into the
-// auth file exactly like CLIProxyAPI does, so Account Manager can verify the
-// state after the API call.
+// Supply the Manager's temporary authDir for OAuth persistence or status writes.
 export function createMockCLIProxyAPI(port = 8399, accountOverrides = null, authDir = null) {
   const accounts = accountOverrides || [
     {
@@ -38,9 +37,50 @@ export function createMockCLIProxyAPI(port = 8399, accountOverrides = null, auth
     { id: 'grok-2-mini', object: 'model' }
   ];
 
-  let pendingOAuthSession = null;
   // Test-only state for CLIProxyAPI's native disabled flag.
-  const disabledAccounts = new Map();
+  const disabledAccounts = new Map(accounts.map(a => [a.id, a.disabled === true]));
+
+  // Only the test driver advances the worker. Neither polling nor accepting a
+  // redirect can run the exchange. Keep no callback URLs, codes or tokens.
+  const sessions = new Map();
+  let nextAccount = 1;
+  function fail(session, error) {
+    session.phase = 'error';
+    session.error = error;
+    return false;
+  }
+
+  const oauth = {
+    finishExchange(state, { failExchange = false } = {}) {
+      const session = sessions.get(state);
+      if (!session || !['exchanging', 'awaiting_device'].includes(session.phase)) return false;
+      if (session.denied) return fail(session, 'Authentication failed');
+      if (failExchange) return fail(session, 'Failed to exchange token');
+      session.phase = 'persisting';
+      return true;
+    },
+    persist(state) {
+      const session = sessions.get(state);
+      if (session?.phase !== 'persisting') return false;
+      const { id, provider, email } = session;
+      if (!authDir) return fail(session, 'Missing mock auth directory');
+      try {
+        // Exclusive creation protects existing (including paused) fixtures.
+        fs.writeFileSync(path.join(authDir, id), JSON.stringify({ type: provider, email }), {
+          flag: 'wx', mode: 0o600
+        });
+      } catch {
+        return fail(session, 'Failed to save token to file');
+      }
+      accounts.push({ id, provider, email });
+      session.phase = 'completed';
+      return true;
+    },
+    timeout(state) {
+      const session = sessions.get(state);
+      if (session && !['completed', 'error'].includes(session.phase)) fail(session, 'OAuth flow timed out');
+    }
+  };
 
   function readBody(req) {
     return new Promise((resolve, reject) => {
@@ -129,8 +169,18 @@ export function createMockCLIProxyAPI(port = 8399, accountOverrides = null, auth
     // 3. /v8/management/oauth/auth-url
     if (method === 'POST' && pathname === '/v8/management/oauth/auth-url') {
       const provider = parsedUrl.searchParams.get('provider');
-      const state = `mock-state-${Date.now()}`;
-      pendingOAuthSession = { state, provider, status: 'wait', ticks: 0 };
+      if (!['antigravity', 'codex', 'xai'].includes(provider)) {
+        return sendJson(400, { error: 'unsupported provider' });
+      }
+      const state = `mock-${randomUUID()}`;
+      const number = nextAccount++;
+      const email = `fixture${number}@example.com`;
+      sessions.set(state, {
+        provider, email,
+        // Fresh v8 Antigravity logins can use an opaque binding, not the email.
+        id: provider === 'antigravity' ? `antigravity-mock-binding-${number}.json` : `${provider}-${email}.json`,
+        phase: provider === 'xai' ? 'awaiting_device' : 'awaiting_callback'
+      });
 
       if (provider === 'xai') {
         return sendJson(200, {
@@ -145,48 +195,62 @@ export function createMockCLIProxyAPI(port = 8399, accountOverrides = null, auth
         return sendJson(200, {
           status: 'ok',
           state,
-          url: `https://auth.openai.com/authorize?state=${state}`
+          url: provider === 'antigravity'
+            ? `https://accounts.google.com/o/oauth2/v2/auth?state=${state}`
+            : `https://auth.openai.com/authorize?state=${state}`
         });
       }
     }
 
     // 4. /v8/management/oauth/status
     if (method === 'GET' && pathname === '/v8/management/oauth/status') {
-      const state = parsedUrl.searchParams.get('state');
-      if (!pendingOAuthSession || pendingOAuthSession.state !== state) {
-        return sendJson(404, { error: 'session not found' });
+      const session = sessions.get(parsedUrl.searchParams.get('state'));
+      if (!session) return sendJson(200, { status: 'error', error: 'unknown or expired state' });
+      if (session.phase === 'error') return sendJson(200, { status: 'error', error: session.error });
+      if (session.phase !== 'completed') return sendJson(200, { status: 'wait' });
+      // Untargeted Antigravity logins complete without outcome fields in v8.1.36.
+      if (session.provider === 'codex') {
+        return sendJson(200, { status: 'ok', saved: true, adopted: true });
       }
-
-      // Simulate completion after 2 polls
-      pendingOAuthSession.ticks++;
-      if (pendingOAuthSession.ticks >= 2) {
-        pendingOAuthSession.status = 'ok';
-      }
-
-      return sendJson(200, {
-        status: pendingOAuthSession.status,
-        saved: pendingOAuthSession.status === 'ok',
-        adopted: pendingOAuthSession.status === 'ok'
-      });
+      return sendJson(200, { status: 'ok' });
     }
 
     // 4b. /v8/management/oauth/callback (paste-back submission)
     if (method === 'POST' && pathname === '/v8/management/oauth/callback') {
-      let cbState = '';
+      let provider, query;
       try {
-        const cbBody = await readBody(req);
-        cbState = new URL(cbBody.redirect_url).searchParams.get('state') || '';
-      } catch { cbState = ''; }
-      if (!pendingOAuthSession || pendingOAuthSession.state !== cbState) {
-        return sendJson(404, { status: 'error', error: 'unknown or expired state' });
+        const body = await readBody(req);
+        provider = body.provider;
+        query = new URL(body.redirect_url).searchParams;
+      } catch {
+        return sendJson(400, { status: 'error', error: 'invalid redirect_url' });
       }
-      pendingOAuthSession.ticks = 99; // next status poll completes
+      const state = query.get('state')?.trim();
+      const denied = Boolean(query.get('error')?.trim() || query.get('error_description')?.trim());
+      if (!state || !/^[\w.-]{1,128}$/.test(state) || state.includes('..') ||
+          query.getAll('state').length !== 1 || query.getAll('code').length > 1 ||
+          query.getAll('error').length + query.getAll('error_description').length > 1 ||
+          (!query.get('code')?.trim() && !denied)) {
+        return sendJson(400, { status: 'error', error: 'invalid state, code or error' });
+      }
+      const session = sessions.get(state);
+      if (!session) return sendJson(404, { status: 'error', error: 'unknown or expired state' });
+      if (provider !== session.provider || provider === 'xai') {
+        return sendJson(400, { status: 'error', error: 'provider does not match state' });
+      }
+      if (session.phase !== 'awaiting_callback') {
+        return sendJson(409, { status: 'error', error: 'oauth flow is not pending' });
+      }
+      // A provider denial is also a valid callback. The worker consumes it as
+      // a failure, even if a code was sent alongside the error.
+      session.denied = denied;
+      session.phase = 'exchanging';
       return sendJson(200, { status: 'ok' });
     }
 
     // 5. /v8/management/oauth/session
     if (method === 'DELETE' && pathname === '/v8/management/oauth/session') {
-      pendingOAuthSession = null;
+      sessions.delete(parsedUrl.searchParams.get('state'));
       return sendJson(200, { success: true });
     }
 
@@ -198,8 +262,9 @@ export function createMockCLIProxyAPI(port = 8399, accountOverrides = null, auth
     server,
     listen: () => new Promise(resolve => server.listen(port, '127.0.0.1', resolve)),
     close: () => new Promise(resolve => server.close(resolve)),
-    url: `http://127.0.0.1:${port}`,
-    accountIds: accounts.map(a => a.id),
+    get url() { return `http://127.0.0.1:${server.address()?.port ?? port}`; },
+    get accountIds() { return accounts.map(a => a.id); },
+    oauth,
     isDisabled: (name) => disabledAccounts.get(name) === true
   };
 }
