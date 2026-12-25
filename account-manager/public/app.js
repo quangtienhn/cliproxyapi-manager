@@ -394,9 +394,16 @@ el('btn-start-oauth').addEventListener('click', async () => {
       el('device-user-code').textContent = data.userCode || '----';
       el('device-auth-url').href = data.verificationUri || 'https://auth.x.ai/activate';
     } else {
-      // Browser Flow (Codex, Gemini/Antigravity)
+      // Browser Flow (Codex, Gemini/Antigravity) — provider-specific text.
       el('flow-browser').classList.remove('hidden');
       el('browser-auth-url').href = data.authUrl;
+      const isGemini = selectedProvider === 'gemini' || selectedProvider === 'antigravity';
+      el('browser-flow-intro').textContent = isGemini
+        ? 'Click the button below to authorize with Google Gemini:'
+        : 'Click the button below to authorize with OpenAI:';
+      el('browser-auth-url').textContent = isGemini
+        ? 'Authorize Google Gemini Account →'
+        : 'Authorize OpenAI Account →';
     }
 
     // Start polling
@@ -406,6 +413,39 @@ el('btn-start-oauth').addEventListener('click', async () => {
   } finally {
     btn.disabled = false;
     btn.textContent = 'Start Authentication Flow';
+  }
+});
+
+// Remote-browser paste-back: submit the full localhost redirect URL from
+// the user's address bar to the Manager, which forwards it to Core for
+// state/provider validation. The URL itself is never logged or displayed.
+el('btn-submit-callback').addEventListener('click', async () => {
+  if (!appState.activeOAuth) {
+    showAlert('No active authentication flow. Start the flow again.');
+    return;
+  }
+  const input = el('oauth-callback-url');
+  const redirectUrl = input.value.trim();
+  if (!redirectUrl) {
+    showAlert('Paste the full callback URL from your browser address bar first.');
+    return;
+  }
+  const btn = el('btn-submit-callback');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/oauth/callback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: appState.activeOAuth.provider, redirect_url: redirectUrl })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || 'Callback was rejected');
+    input.value = '';
+    showAlert('Callback received — waiting for authentication confirmation…', 'success');
+  } catch (err) {
+    showAlert(`Callback not accepted: ${err.message}. You can paste again or Cancel the flow.`);
+  } finally {
+    btn.disabled = false;
   }
 });
 

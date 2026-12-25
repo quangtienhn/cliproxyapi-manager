@@ -170,6 +170,20 @@ export function createMockCLIProxyAPI(port = 8399, accountOverrides = null, auth
       });
     }
 
+    // 4b. /v8/management/oauth/callback (paste-back submission)
+    if (method === 'POST' && pathname === '/v8/management/oauth/callback') {
+      let cbState = '';
+      try {
+        const cbBody = await readBody(req);
+        cbState = new URL(cbBody.redirect_url).searchParams.get('state') || '';
+      } catch { cbState = ''; }
+      if (!pendingOAuthSession || pendingOAuthSession.state !== cbState) {
+        return sendJson(404, { status: 'error', error: 'unknown or expired state' });
+      }
+      pendingOAuthSession.ticks = 99; // next status poll completes
+      return sendJson(200, { status: 'ok' });
+    }
+
     // 5. /v8/management/oauth/session
     if (method === 'DELETE' && pathname === '/v8/management/oauth/session') {
       pendingOAuthSession = null;

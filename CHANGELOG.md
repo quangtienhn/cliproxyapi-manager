@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
-- **Google Gemini (Antigravity) account connection.** The Gemini provider is no longer deferred: the GUI option is selectable and the Start Authentication Flow action runs the real Core v8 browser flow (`POST /v8/management/oauth/auth-url?provider=antigravity`, status polling, session cancel). Core owns the Google authorization URL, PKCE/state handling, callback exchange and credential persistence; the Manager only starts/polls/cancels the session and never sees tokens. See `docs/GEMINI-ANTIGRAVITY-OAUTH.md`.
+- **Google Gemini (Antigravity) account connection.** The Gemini provider is no longer deferred: the GUI option is selectable and the Start Authentication Flow action runs the real Core v8 browser flow (`POST /v8/management/oauth/auth-url?provider=antigravity`, status polling, session cancel). Core owns the Google authorization URL, PKCE/state handling, callback exchange and credential persistence; the Manager only starts/polls/cancels the session and never sees tokens. A paste-back callback submission (`POST /api/oauth/callback` → Core `POST /v8/management/oauth/callback`) supports browsers on other machines, where Core's `localhost:51121` redirect cannot reach the TX3 listener. See `docs/GEMINI-ANTIGRAVITY-OAUTH.md`.
 
 ## [1.0.3] - 2026-12-24
 

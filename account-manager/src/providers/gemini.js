@@ -95,6 +95,46 @@ export class GeminiAdapter extends BaseProviderAdapter {
     }
   }
 
+  // Remote-browser paste-back: Core's authorization redirect targets
+  // http://localhost:51121/oauth-callback on the machine running Core,
+  // which a browser on another machine cannot reach. The user copies the
+  // full redirected URL from their address bar and the Manager forwards it
+  // to Core's callback endpoint, which validates state/provider against
+  // the pending session before accepting it. The redirect URL (containing
+  // code/state) is never logged or returned.
+  async submitOAuthCallback(redirectUrl) {
+    const url = `${this.cliProxyApiUrl}/v8/management/oauth/callback`;
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          ...this.authHeaders(),
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ provider: CORE_OAUTH_PROVIDER, redirect_url: redirectUrl })
+      });
+      if (!resp.ok) {
+        let detail = '';
+        try {
+          const payload = await resp.json();
+          detail = payload && payload.error ? truncate(payload.error) : '';
+        } catch { /* non-JSON error body */ }
+        return {
+          success: false,
+          statusCode: resp.status,
+          error: detail || `Core rejected the callback (${resp.status}).`
+        };
+      }
+      return { success: true, statusCode: 200, error: null };
+    } catch (err) {
+      return {
+        success: false,
+        statusCode: 502,
+        error: `Failed to reach CLIProxyAPI: ${truncate(err.message)}`
+      };
+    }
+  }
+
   async cancelOAuth(state) {
     const url = `${this.cliProxyApiUrl}/v8/management/oauth/session?state=${encodeURIComponent(state)}`;
     try {

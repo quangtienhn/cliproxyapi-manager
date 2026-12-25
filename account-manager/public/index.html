@@ -222,13 +222,24 @@
               </div>
             </div>
 
-            <!-- For Browser Redirect (Codex) -->
+            <!-- For Browser Redirect (Codex, Gemini/Antigravity) -->
             <div id="flow-browser" class="flow-container hidden">
-              <p>Click the button below to authorize with OpenAI:</p>
-              <a id="browser-auth-url" href="#" target="_blank" class="btn btn-primary btn-block">Authorize OpenAI Account &rarr;</a>
+              <p id="browser-flow-intro">Click the button below to authorize:</p>
+              <a id="browser-auth-url" href="#" target="_blank" class="btn btn-primary btn-block">Authorize Account &rarr;</a>
+              <div class="mt-3">
+                <p style="margin-bottom:0.5rem">
+                  Remote browser? After sign-in the browser may show a connection-error page
+                  for <code>localhost</code> (the callback points at the server, not this PC).
+                  Copy the <strong>full address-bar URL</strong> and paste it here:
+                </p>
+                <input id="oauth-callback-url" type="text" autocomplete="off" spellcheck="false"
+                       placeholder="http://localhost:…/oauth-callback?state=…&code=…"
+                       style="width:100%;box-sizing:border-box;padding:0.5rem;">
+                <button id="btn-submit-callback" class="btn btn-secondary btn-block mt-3">Complete sign-in with copied URL</button>
+              </div>
               <div class="polling-indicator mt-3">
                 <div class="spinner"></div>
-                <span>Waiting for browser callback completion...</span>
+                <span>Waiting for browser callback completion… (up to 5 minutes; Cancel stops the flow)</span>
               </div>
             </div>
 

@@ -82,6 +82,32 @@ test('checkOAuthStatus maps wait/ok and cancel deletes the Core session', async 
   assert.match(calls[1].url, /oauth\/session\?state=st%20ate$/);
 });
 
+test('submitOAuthCallback forwards paste-back URL to Core v8 callback endpoint only', async () => {
+  const calls = stubFetch(async () => jsonResponse(200, { status: 'ok' }));
+  const adapter = new GeminiAdapter({ cliProxyApiUrl: 'http://core.local', managementKey: 'test-key' });
+  const redirectUrl = 'http://localhost:51121/oauth-callback?state=abc&code=xyz';
+  const result = await adapter.submitOAuthCallback(redirectUrl);
+  assert.equal(result.success, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'http://core.local/v8/management/oauth/callback');
+  const body = JSON.parse(calls[0].options.body);
+  assert.equal(body.provider, 'antigravity');
+  assert.equal(body.redirect_url, redirectUrl);
+  // Result must not echo the URL/code/state back.
+  assert.equal(JSON.stringify(result).includes('xyz'), false);
+  assert.equal(JSON.stringify(result).includes('abc'), false);
+});
+
+test('GUI exposes provider-specific authorize label and paste-back field', () => {
+  const appJs = fs.readFileSync(path.join(import.meta.dirname, '..', 'public', 'app.js'), 'utf8');
+  const html = fs.readFileSync(path.join(import.meta.dirname, '..', 'public', 'index.html'), 'utf8');
+  assert.match(appJs, /Authorize Google Gemini Account/);
+  assert.match(appJs, /Authorize OpenAI Account/);
+  assert.match(html, /id="oauth-callback-url"/);
+  assert.match(html, /id="btn-submit-callback"/);
+  assert.match(appJs, /\/api\/oauth\/callback/);
+});
+
 test('provider registry lists gemini as supported and resolves the antigravity alias', () => {
   const registry = createProviderRegistry({
     cliProxyApiUrl: 'http://core.local',
@@ -144,6 +170,15 @@ test('HTTP flow: Manager init/poll/cancel for gemini against mock Core', async (
 
     const resWait = await fetch(`${baseUrl}/api/oauth/status?provider=gemini&state=${encodeURIComponent(initData.state)}`, { headers });
     assert.equal((await resWait.json()).status, 'wait');
+
+    // Remote-browser paste-back: valid localhost:51121 URL for this state.
+    const goodCallback = `http://localhost:51121/oauth-callback?state=${encodeURIComponent(initData.state)}&code=dummy-code`;
+    const resCb = await fetch(`${baseUrl}/api/oauth/callback`, {
+      method: 'POST', headers, body: JSON.stringify({ provider: 'gemini', redirect_url: goodCallback })
+    });
+    assert.equal(resCb.status, 200);
+    assert.equal((await resCb.json()).success, true);
+
     const resOk = await fetch(`${baseUrl}/api/oauth/status?provider=gemini&state=${encodeURIComponent(initData.state)}`, { headers });
     const okData = await resOk.json();
     assert.equal(okData.status, 'ok');
@@ -158,6 +193,37 @@ test('HTTP flow: Manager init/poll/cancel for gemini against mock Core', async (
       method: 'DELETE', headers
     });
     assert.equal(resCancel.status, 200);
+
+    // Negative paste-back cases on a fresh session (all rejected, Core maps
+    // unknown state without completing anything).
+    const resInit3 = await fetch(`${baseUrl}/api/oauth/init`, {
+      method: 'POST', headers, body: JSON.stringify({ provider: 'gemini' })
+    });
+    const init3 = await resInit3.json();
+    const enc = encodeURIComponent(init3.state);
+    const badCases = [
+      `http://evil.example:51121/oauth-callback?state=${enc}&code=x`, // wrong host
+      `http://localhost:9999/oauth-callback?state=${enc}&code=x`, // wrong port
+      `http://localhost:51121/wrong-path?state=${enc}&code=x`, // wrong path
+      `http://localhost:51121/oauth-callback?code=x`, // missing state
+      `http://localhost:51121/oauth-callback?state=${enc}` // missing code/error
+    ];
+    for (const bad of badCases) {
+      const resBad = await fetch(`${baseUrl}/api/oauth/callback`, {
+        method: 'POST', headers, body: JSON.stringify({ provider: 'gemini', redirect_url: bad })
+      });
+      assert.equal(resBad.status, 400, bad);
+    }
+    const resUnknown = await fetch(`${baseUrl}/api/oauth/callback`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ provider: 'gemini', redirect_url: 'http://localhost:51121/oauth-callback?state=no-such-state&code=x' })
+    });
+    assert.equal(resUnknown.status, 404);
+    const resBadProvider = await fetch(`${baseUrl}/api/oauth/callback`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ provider: 'xai', redirect_url: `http://localhost:51121/oauth-callback?state=${enc}&code=x` })
+    });
+    assert.equal(resBadProvider.status, 400);
   } finally {
     await new Promise(resolve => server.close(resolve));
     await mockApi.close();

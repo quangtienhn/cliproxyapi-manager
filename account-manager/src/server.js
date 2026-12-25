@@ -588,6 +588,66 @@ export function createServer(customConfig = {}) {
       return sendJson(res, 200, { success: true });
     }
 
+    // 12b. Submit browser OAuth callback (remote-browser paste-back).
+    // Core's authorization redirect targets a localhost callback on the
+    // Core host (Antigravity:51121, Codex:1455), which a browser on another
+    // machine cannot reach. The user pastes the full redirected URL from
+    // their address bar; we validate its shape strictly, then forward it
+    // to Core, which re-validates state/provider against the pending
+    // session. The URL/code/state are never logged or echoed.
+    if (method === 'POST' && pathname === '/api/oauth/callback') {
+      try {
+        const body = await readJsonBody(req);
+        const providerType = String(body.provider || '').toLowerCase();
+        const redirectUrl = typeof body.redirect_url === 'string' ? body.redirect_url.trim() : '';
+        const expected = {
+          gemini: { port: '51121', path: '/oauth-callback' },
+          antigravity: { port: '51121', path: '/oauth-callback' },
+          codex: { port: '1455', path: '/auth/callback' }
+        }[providerType];
+        if (!expected) {
+          return sendJson(res, 400, { error: 'Callback submission is supported for Gemini/Antigravity and Codex browser flows only.' });
+        }
+        if (!redirectUrl || redirectUrl.length > 4096) {
+          return sendJson(res, 400, { error: 'A valid callback URL is required.' });
+        }
+        let parsed;
+        try { parsed = new URL(redirectUrl); } catch {
+          return sendJson(res, 400, { error: 'Invalid callback URL.' });
+        }
+        const states = parsed.searchParams.getAll('state');
+        const codes = parsed.searchParams.getAll('code');
+        const errors = [...parsed.searchParams.getAll('error'), ...parsed.searchParams.getAll('error_description')];
+        if (parsed.protocol !== 'http:'
+          || (parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1')
+          || parsed.port !== expected.port
+          || parsed.pathname !== expected.path
+          || parsed.username || parsed.password
+          || states.length !== 1 || !states[0]
+          || codes.length > 1 || errors.length > 1
+          || (!codes[0] && !errors[0])) {
+          return sendJson(res, 400, { error: 'Callback URL does not match the expected OAuth redirect for this provider.' });
+        }
+        const adapter = providerRegistry.get(providerType);
+        if (!adapter || typeof adapter.submitOAuthCallback !== 'function') {
+          return sendJson(res, 400, { error: 'This provider does not support callback submission.' });
+        }
+        const result = await adapter.submitOAuthCallback(redirectUrl);
+        auditLogger.log('OAUTH_CALLBACK_SUBMITTED', { provider: providerType, coreStatus: result.statusCode }, clientIp, session.username);
+        if (!result.success) {
+          const status = [400, 404, 409].includes(result.statusCode) ? result.statusCode : 502;
+          return sendJson(res, status, { success: false, error: result.error || 'Core rejected the callback.' });
+        }
+        return sendJson(res, 200, {
+          success: true,
+          message: 'Callback received by CLIProxyAPI. Waiting for authentication confirmation…'
+        });
+      } catch (err) {
+        console.error('[ERROR] OAuth callback submission failed:', err && err.message);
+        return sendJson(res, 500, { error: 'Unable to submit callback to CLIProxyAPI.' });
+      }
+    }
+
     // 13. List Models
     if (method === 'GET' && pathname === '/api/models') {
       const providerType = parsedUrl.searchParams.get('provider');

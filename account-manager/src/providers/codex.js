@@ -80,6 +80,56 @@ export class CodexAdapter extends BaseProviderAdapter {
     }
   }
 
+  // Remote-browser paste-back (same Core mechanism as Gemini): forward the
+  // full localhost redirect URL from the user's address bar to Core's
+  // callback endpoint, which validates state/provider against the pending
+  // session. The redirect URL is never logged or returned.
+  async submitOAuthCallback(redirectUrl) {
+    const url = `${this.cliProxyApiUrl}/v8/management/oauth/callback`;
+    const truncate = (text, maxLength = 180) => String(text || '')
+      .replace(/Bearer\s+[^\s"']+/gi, 'Bearer REDACTED')
+      .replace(/[A-Za-z0-9_\-]{40,}/g, 'REDACTED')
+      .replace(/[\r\n]+/g, ' ')
+      .slice(0, maxLength);
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          ...this.authHeadersSafe(),
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ provider: 'codex', redirect_url: redirectUrl })
+      });
+      if (!resp.ok) {
+        let detail = '';
+        try {
+          const payload = await resp.json();
+          detail = payload && payload.error ? truncate(payload.error) : '';
+        } catch { /* non-JSON error body */ }
+        return {
+          success: false,
+          statusCode: resp.status,
+          error: detail || `Core rejected the callback (${resp.status}).`
+        };
+      }
+      return { success: true, statusCode: 200, error: null };
+    } catch (err) {
+      return {
+        success: false,
+        statusCode: 502,
+        error: `Failed to reach CLIProxyAPI: ${truncate(err.message)}`
+      };
+    }
+  }
+
+  authHeadersSafe() {
+    const headers = {};
+    if (this.managementKey) {
+      headers['Authorization'] = `Bearer ${this.managementKey}`;
+    }
+    return headers;
+  }
+
   async cancelOAuth(state) {
     const url = `${this.cliProxyApiUrl}/v8/management/oauth/session?state=${encodeURIComponent(state)}`;
     const headers = {};

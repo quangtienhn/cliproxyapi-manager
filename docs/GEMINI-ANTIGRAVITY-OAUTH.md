@@ -30,6 +30,24 @@ needed — the Manager now talks to it.
    via `DELETE /v8/management/oauth/session?state=…`. A failed or cancelled
    flow creates no account record.
 
+### Remote browser (paste-back) — read this if the browser shows an error page
+
+Google redirects to `http://localhost:51121/oauth-callback?...`. That
+`localhost` is **your PC**, but the callback listener runs on the TX3 host —
+so a remote browser shows `ERR_CONNECTION_REFUSED` even though sign-in
+succeeded. This is expected and harmless:
+
+1. Click the address bar and copy the **full** URL (it contains
+   `state=…&code=…` even on the error page).
+2. Paste it into **Complete sign-in with copied URL** in the Manager modal
+   and submit. The Manager validates the URL shape and forwards it to
+   Core (`POST /v8/management/oauth/callback`), which re-validates
+   state/provider against the pending session before accepting it.
+3. Keep the modal open: polling confirms completion within seconds.
+
+The copied URL/code is never logged or displayed by the Manager. The same
+paste-back works for the Codex browser flow (`localhost:1455/auth/callback`).
+
 ## Security notes
 
 - Authorization codes, access/refresh tokens and cookies never pass through
